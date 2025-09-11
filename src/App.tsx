@@ -102,7 +102,62 @@ const App: React.FC = () => {
     }
   }, [source, destination, calculateDistance]);
 
-  // Simulate drone movement
+  // Generate multiple control points for zigzag path
+  const generateZigZagPoints = (start: [number, number], end: [number, number], segments: number): [number, number][] => {
+    const [startLng, startLat] = start;
+    const [endLng, endLat] = end;
+    
+    // Calculate the angle of the main path
+    const angle = Math.atan2(endLat - startLat, endLng - startLng);
+    const perpendicular = angle + Math.PI / 2;
+    
+    // Calculate total distance for scaling the zigzag
+    const distance = Math.sqrt(
+      Math.pow(endLng - startLng, 2) + 
+      Math.pow(endLat - startLat, 2)
+    );
+    
+    // Calculate base offset as 700% of the total distance for extreme testing
+    const baseOffsetKm = distance * 7;
+    
+    // Generate control points
+    const points: [number, number][] = [];
+    const segmentLength = 1 / segments;
+    
+    // Initialize random direction
+    let currentDirection = Math.random() > 0.5 ? 1 : -1;
+    
+    for (let i = 1; i < segments; i++) {
+      const t = i * segmentLength;
+      const lng = startLng + (endLng - startLng) * t;
+      const lat = startLat + (endLat - startLat) * t;
+      
+      // Randomly change direction with some probability
+      if (Math.random() > 0.7) {
+        currentDirection *= -1; // Reverse direction
+      }
+      
+      // Add some randomness to the direction
+      const randomDirection = currentDirection * (0.8 + Math.random() * 0.4);
+      
+      // Vary the turn intensity
+      const turnIntensity = 0.8 + Math.random() * 0.4; // 0.8 to 1.2
+      const turnRandomness = 0.8 + Math.random() * 0.4; // 0.8 to 1.2
+      
+      // Calculate offset with more randomness
+      const offset = (baseOffsetKm * turnIntensity * (0.8 + Math.random() * 0.4)) / 111.32 * randomDirection;
+      
+      // Calculate perpendicular offset
+      const offsetLng = lng + Math.cos(perpendicular) * offset;
+      const offsetLat = lat + Math.sin(perpendicular) * offset;
+      
+      points.push([offsetLng, offsetLat]);
+    }
+    
+    return points;
+  };
+
+  // Simulate drone movement with zigzag path
   useEffect(() => {
     if (!isSimulating || !source || !destination) return;
     
@@ -110,38 +165,68 @@ const App: React.FC = () => {
     if (totalDistance === 0) return;
     
     const startTime = Date.now();
-    // Calculate total time in milliseconds based on distance (km) and speed (km/h)
     const totalTimeMs = (totalDistance / speed) * 3600000;
     
+    // Generate more segments for more frequent turns
+    // Increased the maximum segments to 15 and reduced the distance per segment
+    const segments = Math.min(15, Math.max(8, Math.floor(totalDistance * 1.5)));
+    const zigzagPoints = generateZigZagPoints(source, destination, segments);
+    
+    // Add start and end points
+    const allPoints = [source, ...zigzagPoints, destination];
+    
     let animationFrameId: number;
+    
+    // Catmull-Rom spline interpolation for smooth path through control points
+    const catmullRom = (t: number, p0: number, p1: number, p2: number, p3: number): number => {
+      const t2 = t * t;
+      const t3 = t2 * t;
+      return 0.5 * (
+        (2 * p1) + 
+        (-p0 + p2) * t + 
+        (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + 
+        (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+      );
+    };
     
     const animate = () => {
       const elapsed = Date.now() - startTime;
       const newProgress = Math.min(elapsed / totalTimeMs, 1);
       
-      // Calculate current position
       if (newProgress < 1) {
-        const [startLng, startLat] = source;
-        const [endLng, endLat] = destination;
+        // Calculate position along the path
+        const totalPoints = allPoints.length;
+        const segmentLength = 1 / (totalPoints - 1);
+        const segment = Math.min(
+          Math.floor(newProgress / segmentLength),
+          totalPoints - 2
+        );
         
-        const currentLng = startLng + (endLng - startLng) * newProgress;
-        const currentLat = startLat + (endLat - startLat) * newProgress;
+        const t = (newProgress - segment * segmentLength) / segmentLength;
         
-        // Update progress and position in a single state update
+        // Get the four points needed for Catmull-Rom spline
+        const p0 = allPoints[Math.max(0, segment - 1)];
+        const p1 = allPoints[segment];
+        const p2 = allPoints[Math.min(segment + 1, totalPoints - 1)];
+        const p3 = allPoints[Math.min(segment + 2, totalPoints - 1)];
+        
+        // Calculate position using Catmull-Rom spline
+        const currentLng = catmullRom(t, p0[0], p1[0], p2[0], p3[0]);
+        const currentLat = catmullRom(t, p0[1], p1[1], p2[1], p3[1]);
+        
         setProgress(newProgress * 100);
         setCurrentPosition([currentLng, currentLat]);
         
-        // Calculate remaining time based on remaining distance and speed
+        // Calculate remaining time
         const remainingDistance = totalDistance * (1 - newProgress);
-        const remainingTime = (remainingDistance / speed) * 3600; // in seconds
+        const remainingTime = (remainingDistance / speed) * 3600;
         const minutes = Math.max(0, Math.floor(remainingTime / 60));
         const seconds = Math.max(0, Math.floor(remainingTime % 60));
         setTimeRemaining(`${minutes}:${seconds < 10 ? '0' : ''}${seconds}`);
         
-        // Continue animation
         animationFrameId = requestAnimationFrame(animate);
       } else {
-        // Simulation complete
+        // Ensure we end exactly at the destination
         setProgress(100);
         setCurrentPosition(destination);
         setTimeRemaining('00:00');
