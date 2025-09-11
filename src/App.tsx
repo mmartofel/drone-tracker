@@ -33,12 +33,13 @@ const App: React.FC = () => {
   const [source, setSource] = useState<[number, number] | null>(null);
   const [destination, setDestination] = useState<[number, number] | null>(null);
   const [currentPosition, setCurrentPosition] = useState<[number, number] | null>(null);
-  const [speed, setSpeed] = useState<number>(200); // km/h
+  const [speed, setSpeed] = useState<number>(1000); // km/h, default to 1000 km/h
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [progress, setProgress] = useState<number>(0);
   const [clickMode, setClickMode] = useState<'source' | 'destination' | null>(null);
   const [distance, setDistance] = useState<number>(0);
   const [timeRemaining, setTimeRemaining] = useState<string>('--:--');
+  const [isOutsidePoland, setIsOutsidePoland] = useState<boolean>(false);
   
   // Use ref to track click mode without causing re-renders
   const clickModeRef = useRef<'source' | 'destination' | null>(null);
@@ -435,8 +436,8 @@ const App: React.FC = () => {
                   <input
                     type="range"
                     min="100"
-                    max="3000"
-                    step="50"
+                    max="10000"
+                    step="100"
                     value={speed}
                     onChange={(e) => setSpeed(Number(e.target.value))}
                     disabled={isSimulating}
@@ -447,6 +448,38 @@ const App: React.FC = () => {
                   {speed} km/h
                 </Typography>
               </Box>
+              
+              {/* Border Crossing Alert */}
+              {isOutsidePoland && (
+                <Box sx={{ 
+                  mt: 2, 
+                  p: 1.5, 
+                  bgcolor: 'error.light', 
+                  color: 'error.contrastText',
+                  borderRadius: 1,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1
+                }}>
+                  <svg 
+                    width="20" 
+                    height="20" 
+                    viewBox="0 0 24 24" 
+                    fill="none" 
+                    stroke="currentColor" 
+                    strokeWidth="2" 
+                    strokeLinecap="round" 
+                    strokeLinejoin="round"
+                  >
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                  </svg>
+                  <Typography variant="body2" sx={{ fontWeight: 'medium' }}>
+                    Drone has left Polish airspace!
+                  </Typography>
+                </Box>
+              )}
             </Paper>
           </Box>
         </Drawer>
@@ -460,6 +493,7 @@ const App: React.FC = () => {
               source={source}
               destination={destination}
               currentPosition={currentPosition}
+              onBorderCrossing={(isOutside) => setIsOutsidePoland(isOutside)}
             />
             {clickMode && (
               <Box 
