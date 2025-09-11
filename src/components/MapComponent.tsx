@@ -1,4 +1,5 @@
 import React, { useRef, useEffect, useState } from 'react';
+import { isEqual } from 'lodash';
 import mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { MAPBOX_ACCESS_TOKEN } from '../config/mapbox';
@@ -103,12 +104,16 @@ const MapComponent: React.FC<MapComponentProps> = ({
     }
   }, [onMapClick]);
 
+  // Track the drone's flight path
+  const flightPath = useRef<[number, number][]>([]);
+
   // Initialize route sources and layers once
   useEffect(() => {
     if (!map.current || !isMapReady) return;
 
     // Add initial sources and layers if they don't exist
     if (!map.current.getSource('route')) {
+      // Planned route (direct line from source to destination)
       map.current.addSource('route', {
         type: 'geojson',
         data: {
@@ -131,8 +136,37 @@ const MapComponent: React.FC<MapComponentProps> = ({
         },
         paint: {
           'line-color': '#3F51B5',
-          'line-width': 4,
-          'line-opacity': 0.8,
+          'line-width': 2,
+          'line-opacity': 0.5,
+          'line-dasharray': [2, 2],
+        },
+      });
+
+      // Drone's actual flight path trace
+      map.current.addSource('flight-path', {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: [],
+          },
+        },
+      });
+
+      map.current.addLayer({
+        id: 'flight-path',
+        type: 'line',
+        source: 'flight-path',
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': '#FF5722',
+          'line-width': 3,
+          'line-opacity': 0.9,
         },
       });
     }
@@ -174,6 +208,8 @@ const MapComponent: React.FC<MapComponentProps> = ({
         if (map.current.getSource('route')) map.current.removeSource('route');
         if (map.current.getLayer('remaining-route')) map.current.removeLayer('remaining-route');
         if (map.current.getSource('remaining-route')) map.current.removeSource('remaining-route');
+        if (map.current.getLayer('flight-path')) map.current.removeLayer('flight-path');
+        if (map.current.getSource('flight-path')) map.current.removeSource('flight-path');
       }
     };
   }, [isMapReady]);
@@ -208,6 +244,22 @@ const MapComponent: React.FC<MapComponentProps> = ({
   // Update markers and routes
   useEffect(() => {
     if (!map.current || !isMapReady) return;
+    
+    // Reset flight path when source changes
+    if (source && (!flightPath.current.length || !isEqual(flightPath.current[0], source))) {
+      flightPath.current = [];
+      const flightPathSource = map.current.getSource('flight-path') as mapboxgl.GeoJSONSource;
+      if (flightPathSource) {
+        flightPathSource.setData({
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: [],
+          },
+        });
+      }
+    }
 
     // Update source marker
     if (source) {
@@ -294,15 +346,32 @@ const MapComponent: React.FC<MapComponentProps> = ({
         const remainingRouteSource = map.current.getSource('remaining-route') as mapboxgl.GeoJSONSource;
         
         if (routeSource && remainingRouteSource) {
-          // Update the flown path (solid line)
+          // Update the planned route (dashed line)
           routeSource.setData({
             type: 'Feature',
             properties: {},
             geometry: {
               type: 'LineString',
-              coordinates: [source, currentPosition],
+              coordinates: [source, destination],
             },
           });
+          
+          // Update the flight path trace
+          if (!flightPath.current.length || !isEqual(flightPath.current[flightPath.current.length - 1], currentPosition)) {
+            flightPath.current.push([...currentPosition]);
+            
+            const flightPathSource = map.current.getSource('flight-path') as mapboxgl.GeoJSONSource;
+            if (flightPathSource) {
+              flightPathSource.setData({
+                type: 'Feature',
+                properties: {},
+                geometry: {
+                  type: 'LineString',
+                  coordinates: flightPath.current,
+                },
+              });
+            }
+          }
           
           // Update the remaining path (dashed line)
           remainingRouteSource.setData({
