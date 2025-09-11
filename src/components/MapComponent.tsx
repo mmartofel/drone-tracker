@@ -15,6 +15,7 @@ interface MapComponentProps {
   onBorderCrossing?: (isOutside: boolean) => void;
   route?: Position[];
   droneTrace?: Position[];
+  destinationName?: string;
 }
 
 type MarkerType = 'source' | 'destination' | 'currentPos';
@@ -120,7 +121,13 @@ const MapComponent: React.FC<MapComponentProps> = ({
     
     if (!coordinates) return;
     
-    // Create a custom marker element
+    // Create a container for marker and label
+    const container = document.createElement('div');
+    container.style.display = 'flex';
+    container.style.flexDirection = 'column';
+    container.style.alignItems = 'center';
+    
+    // Create the marker element
     const el = document.createElement('div');
     el.className = `marker ${type}`;
     
@@ -135,11 +142,72 @@ const MapComponent: React.FC<MapComponentProps> = ({
     el.style.border = `${borderWidth} solid white`;
     el.style.boxShadow = '0 0 8px rgba(0,0,0,0.4)';
     
+    // Add the marker to the container
+    container.appendChild(el);
+    
+    // Add labels based on marker type
+    if (type === 'currentPos') {
+      const label = createLabel('GERAN');
+      container.appendChild(label);
+    } else if (type === 'source') {
+      const label = createLabel('MOBILE LAUNCHER');
+      container.appendChild(label);
+    } else if (type === 'destination') {
+      // Get location name from reverse geocoding in parent component
+      if (destination) {
+        const [lng, lat] = destination;
+        const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${lng},${lat}.json?` +
+          new URLSearchParams({
+            access_token: MAPBOX_ACCESS_TOKEN || '',
+            types: 'place,locality,neighborhood',
+            limit: '1'
+          });
+        
+        // Fetch location name
+        fetch(url)
+          .then(response => response.json())
+          .then(data => {
+            if (data.features && data.features[0]) {
+              const label = createLabel(data.features[0].text.toUpperCase());
+              container.appendChild(label);
+              
+              // Update the marker to include the label
+              if (markers.current[type]) {
+                markers.current[type]?.remove();
+                markers.current[type] = new mapboxgl.Marker({
+                  element: container,
+                  anchor: 'bottom',
+                  offset: [0, 20],
+                  scale: 1.2
+                })
+                .setLngLat(coordinates)
+                .addTo(map.current!);
+              }
+            }
+          })
+          .catch(error => console.error('Error fetching location name:', error));
+      }
+    }
+    
+    function createLabel(text: string) {
+      const label = document.createElement('div');
+      label.textContent = text;
+      label.style.color = 'white';
+      label.style.background = 'rgba(0, 0, 0, 0.7)';
+      label.style.padding = '2px 6px';
+      label.style.borderRadius = '4px';
+      label.style.fontSize = '10px';
+      label.style.fontWeight = 'bold';
+      label.style.marginTop = '4px';
+      return label;
+    }
+    
     // Add the marker to the map
     markers.current[type] = new mapboxgl.Marker({
-      element: el,
-      anchor: 'center',
-      scale: 1.2 // Slightly increase the scale for better visibility
+      element: container,
+      anchor: 'bottom',
+      offset: [0, type === 'currentPos' ? 20 : 0], // Offset for the label
+      scale: 1.2
     })
       .setLngLat(coordinates)
       .addTo(map.current);
