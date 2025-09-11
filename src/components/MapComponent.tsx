@@ -1,569 +1,414 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
-import { MAPBOX_ACCESS_TOKEN } from '../config/mapbox';
+import { MAPBOX_ACCESS_TOKEN, MAPBOX_STYLE } from '../config/mapbox';
 
-// Define Poland's bounding box coordinates (approximate)
-const POLAND_BOUNDS: [number, number, number, number] = [
-  14.122, // min longitude
-  49.002, // min latitude
-  24.145, // max longitude
-  54.838  // max latitude
-];
+// Type for marker positions
+type Position = [number, number];
 
-// Helper function to check if a point is within Poland's borders
-const isPointInPoland = (lng: number, lat: number): boolean => {
-  const [minLng, minLat, maxLng, maxLat] = POLAND_BOUNDS;
-  return lng >= minLng && lng <= maxLng && lat >= minLat && lat <= maxLat;
-};
-
-// Set the access token
-mapboxgl.accessToken = MAPBOX_ACCESS_TOKEN;
-
+// Component props
 interface MapComponentProps {
-  onMapClick: (lngLat: [number, number]) => void;
-  source?: [number, number] | null;
-  destination?: [number, number] | null;
-  currentPosition?: [number, number] | null;
+  onMapClick?: (coordinates: Position) => void;
+  source?: Position | null;
+  destination?: Position | null;
+  currentPosition?: Position | null;
   onBorderCrossing?: (isOutside: boolean) => void;
+  route?: Position[];
+  droneTrace?: Position[];
 }
 
+type MarkerType = 'source' | 'destination' | 'currentPos';
+type MapClickHandler = (e: mapboxgl.MapMouseEvent & { lngLat: { lng: number; lat: number } }) => void;
+
+// Set Mapbox access token
+if (!MAPBOX_ACCESS_TOKEN) {
+  console.error('Mapbox access token is not set. Please check your .env file');
+} else {
+  mapboxgl.accessToken = MAPBOX_ACCESS_TOKEN;
+  console.log('Mapbox access token set successfully');
+}
+
+// Define a polygon that roughly follows Poland's borders
+const POLAND_POLYGON = [
+  [14.14, 54.83],  // North-east
+  [24.15, 54.83],  // North-west
+  [24.15, 49.0],   // South-west
+  [14.14, 49.0],   // South-east
+  [14.14, 54.83]   // Close the polygon
+];
+
+// Ray casting algorithm to check if a point is inside a polygon
+const isPointInPolygon = (point: [number, number], polygon: number[][]): boolean => {
+  const [x, y] = point;
+  let inside = false;
+  
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i][0], yi = polygon[i][1];
+    const xj = polygon[j][0], yj = polygon[j][1];
+    
+    const intersect = ((yi > y) !== (yj > y)) &&
+      (x < ((xj - xi) * (y - yi)) / (yj - yi) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+};
+
+// Check if a point is within Poland's borders
+const isPointInPoland = (lng: number, lat: number): boolean => {
+  return isPointInPolygon([lng, lat], POLAND_POLYGON);
+};
+
 const MapComponent: React.FC<MapComponentProps> = ({
-  onMapClick,
-  source,
-  destination,
-  currentPosition,
-  onBorderCrossing,
-}: MapComponentProps) => {
+  onMapClick = () => {},
+  source = null,
+  destination = null,
+  currentPosition = null,
+  onBorderCrossing = () => {},
+  route = [],
+  droneTrace = [],
+}) => {
+  // Refs
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<mapboxgl.Map | null>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [isOutsidePoland, setIsOutsidePoland] = useState(false);
-  const prevOutsideRef = useRef<boolean>(false);
-  const markers = useRef<{
-    source?: mapboxgl.Marker;
-    destination?: mapboxgl.Marker;
-    currentPos?: mapboxgl.Marker;
-  }>({});
+  
+  // Store markers in a ref to avoid recreating them on every render
+  const markers = useRef<Record<MarkerType, mapboxgl.Marker | null>>({
+    source: null,
+    destination: null,
+    currentPos: null
+  });
+
+  // Store initial map view state
+  const initialViewState = useRef<{ center: [number, number]; zoom: number }>({
+    center: [23.5, 53.0],  // Default center between Warsaw and Minsk
+    zoom: 5
+  });
+  
+  // Update marker position
+  const updateMarker = useCallback((type: MarkerType, coordinates?: [number, number], color = '#000000') => {
+    if (!map.current) return;
+    
+    // Remove existing marker if it exists
+    if (markers.current[type]) {
+      markers.current[type]?.remove();
+      markers.current[type] = null;
+    }
+    
+    if (!coordinates) return;
+    
+    // Create a custom marker element
+    const el = document.createElement('div');
+    el.className = `marker ${type}`;
+    
+    // Set different sizes based on marker type
+    const size = type === 'currentPos' ? '20px' : '16px';
+    const borderWidth = type === 'currentPos' ? '3px' : '2px';
+    
+    el.style.width = size;
+    el.style.height = size;
+    el.style.backgroundColor = color;
+    el.style.borderRadius = '50%';
+    el.style.border = `${borderWidth} solid white`;
+    el.style.boxShadow = '0 0 8px rgba(0,0,0,0.4)';
+    
+    // Add the marker to the map
+    markers.current[type] = new mapboxgl.Marker({
+      element: el,
+      anchor: 'center',
+      scale: 1.2 // Slightly increase the scale for better visibility
+    })
+      .setLngLat(coordinates)
+      .addTo(map.current);
+  }, []);
+
+  // Add sources and layers to the map
+  const addMapSourcesAndLayers = useCallback((mapInstance: mapboxgl.Map) => {
+    if (!mapInstance) return;
+    
+    // Add route source and layer
+    if (!mapInstance.getSource('route')) {
+      mapInstance.addSource('route', {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: []
+          }
+        }
+      });
+      
+      mapInstance.addLayer({
+        id: 'route',
+        type: 'line',
+        source: 'route',
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round'
+        },
+        paint: {
+          'line-color': '#3bb2d0',
+          'line-width': 5,
+          'line-dasharray': [2, 2],
+          'line-opacity': 0.8
+        }
+      });
+    }
+    
+    // Add drone trace source and layer
+    if (!mapInstance.getSource('drone-trace')) {
+      mapInstance.addSource('drone-trace', {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: []
+          }
+        }
+      });
+      
+      mapInstance.addLayer({
+        id: 'drone-trace',
+        type: 'line',
+        source: 'drone-trace',
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round'
+        },
+        paint: {
+          'line-color': '#ff0000',
+          'line-width': 5,
+          'line-opacity': 0.8
+        }
+      });
+    }
+  }, []);
 
   // Initialize map
   useEffect(() => {
     if (!mapContainer.current || map.current) return;
 
-    console.log('Initializing map...');
-    
     try {
-      // Create map instance centered on Poland
       const mapInstance = new mapboxgl.Map({
         container: mapContainer.current,
-        style: 'mapbox://styles/mapbox/streets-v12',
-        center: [19.145, 51.919] as [number, number],  // Center of Poland
-        zoom: 5.5,  // Zoom level to show all of Poland
-        accessToken: MAPBOX_ACCESS_TOKEN,
+        style: MAPBOX_STYLE || 'mapbox://styles/mapbox/streets-v12',
+        center: initialViewState.current.center,
+        zoom: initialViewState.current.zoom,
         interactive: true,
-        attributionControl: false,
+        attributionControl: true,
+        preserveDrawingBuffer: true,
+        trackResize: true,
+        renderWorldCopies: true,
+        maxZoom: 18,
+        minZoom: 2,
+        pitch: 0,
+        bearing: 0,
+        antialias: true,
+        fadeDuration: 0
       });
 
-      // Disable map rotation but enable zoom
-      mapInstance.dragRotate.disable();
-      mapInstance.touchZoomRotate.disableRotation();
+      map.current = mapInstance;
+
+      const onMapLoad = () => {
+        console.log('Map loaded successfully');
+        setIsMapReady(true);
+        addMapSourcesAndLayers(mapInstance);
+        
+        // Force a resize to ensure the map renders
+        setTimeout(() => {
+          try {
+            mapInstance.resize();
+          } catch (e) {
+            console.warn('Error resizing map:', e);
+          }
+        }, 100);
+      };
+
+      mapInstance.on('error', (e) => {
+        console.error('Map error:', e.error);
+      });
       
-      // Add zoom controls
+      mapInstance.on('moveend', () => {
+        initialViewState.current = {
+          center: [mapInstance.getCenter().lng, mapInstance.getCenter().lat],
+          zoom: mapInstance.getZoom()
+        };
+      });
+
+      if (mapInstance.loaded()) {
+        onMapLoad();
+      } else {
+        mapInstance.once('load', onMapLoad);
+      }
+
+      // Add navigation controls
       mapInstance.addControl(new mapboxgl.NavigationControl({
         showCompass: false,
         visualizePitch: false
       }), 'top-right');
 
-      // Handle map load
-      mapInstance.once('load', () => {
-        console.log('Map loaded successfully');
-        map.current = mapInstance;
-        
-        // Set initial view to show all of Poland
-        mapInstance.fitBounds(
-          [
-            [14.122, 49.002], // Southwest coordinates
-            [24.145, 54.838]  // Northeast coordinates
-          ] as mapboxgl.LngLatBoundsLike,
-          {
-            padding: 50,
-            maxZoom: 6.5
-          }
-        );
-        
-        // Add route source and layer
-        mapInstance.addSource('route', {
-          type: 'geojson',
-          data: {
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: [],
-            },
-          },
-        });
-
-        mapInstance.addLayer({
-          id: 'route',
-          type: 'line',
-          source: 'route',
-          layout: {
-            'line-join': 'round',
-            'line-cap': 'round',
-          },
-          paint: {
-            'line-color': '#3F51B5',
-            'line-width': 2,
-            'line-opacity': 0.5,
-            'line-dasharray': [2, 2],
-          },
-        });
-        
-        // Add flight path source and layer
-        mapInstance.addSource('flight-path', {
-          type: 'geojson',
-          data: {
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: [],
-            },
-          },
-        });
-
-        mapInstance.addLayer({
-          id: 'flight-path',
-          type: 'line',
-          source: 'flight-path',
-          layout: {
-            'line-join': 'round',
-            'line-cap': 'round',
-          },
-          paint: {
-            'line-color': '#FF5722',
-            'line-width': 3,
-            'line-opacity': 0.9,
-          },
-        });
-        
-        setIsMapReady(true);
-      });
-
-      // Add click handler
-      mapInstance.on('click', (e) => {
-        console.log('Map clicked:', [e.lngLat.lng, e.lngLat.lat]);
-        onMapClick([e.lngLat.lng, e.lngLat.lat]);
-      });
-
-      // Handle errors
-      mapInstance.on('error', (e) => {
-        console.error('Map error:', e.error);
-      });
-
-      // Store the map instance
-      map.current = mapInstance;
-
-      // Handle window resize
-      const handleResize = () => {
-        if (map.current) {
-          map.current.resize();
-        }
-      };
-
-      window.addEventListener('resize', handleResize);
-
+      // Cleanup on unmount
       return () => {
-        console.log('Cleaning up map...');
-        window.removeEventListener('resize', handleResize);
-        if (map.current) {
-          map.current.remove();
-          map.current = null;
+        // Remove all markers
+        (Object.keys(markers.current) as MarkerType[]).forEach(key => {
+          const marker = markers.current[key];
+          if (marker) {
+            marker.remove();
+            markers.current[key] = null;
+          }
+        });
+        
+        // Remove map instance
+        if (mapInstance.getContainer()?.isConnected) {
+          mapInstance.remove();
         }
-        setIsMapReady(false);
+        map.current = null;
       };
     } catch (error) {
-      console.error('Failed to initialize map:', error);
+      console.error('Error initializing map:', error);
     }
-  }, [onMapClick]);
+  }, [addMapSourcesAndLayers]);
 
   // Update source marker
   useEffect(() => {
-    if (!map.current || !isMapReady || !source) return;
-    
-    // Remove existing marker if it exists
-    if (markers.current.source) {
-      markers.current.source.remove();
-    }
-    
-    // Create new marker
-    const el = document.createElement('div');
-    el.className = 'marker source-marker';
-    el.style.width = '12px';
-    el.style.height = '12px';
-    el.style.backgroundColor = '#3F51B5';
-    el.style.borderRadius = '50%';
-    el.style.border = '2px solid white';
-    el.style.boxShadow = '0 0 10px rgba(0,0,0,0.2)';
-    
-    markers.current.source = new mapboxgl.Marker(el)
-      .setLngLat(source)
-      .addTo(map.current);
-    
-    // Update route if both source and destination exist
-    if (destination) {
-      const routeSource = map.current.getSource('route') as mapboxgl.GeoJSONSource;
-      if (routeSource) {
-        routeSource.setData({
-          type: 'Feature',
-          properties: {},
-          geometry: {
-            type: 'LineString',
-            coordinates: [source, destination],
-          },
-        });
-      }
-    }
-    
-    return () => {
-      if (markers.current.source) {
-        markers.current.source.remove();
-        delete markers.current.source;
-      }
-    };
-  }, [source, destination, isMapReady]);
-  
+    if (!isMapReady || !map.current) return;
+    updateMarker('source', source || undefined, '#4CAF50');
+  }, [source, isMapReady, updateMarker]);
+
   // Update destination marker
   useEffect(() => {
-    if (!map.current || !isMapReady || !destination) return;
-    
-    // Remove existing marker if it exists
-    if (markers.current.destination) {
-      markers.current.destination.remove();
-    }
-    
-    // Create new marker
-    const el = document.createElement('div');
-    el.className = 'marker destination-marker';
-    el.style.width = '12px';
-    el.style.height = '12px';
-    el.style.backgroundColor = '#F44336';
-    el.style.borderRadius = '50%';
-    el.style.border = '2px solid white';
-    el.style.boxShadow = '0 0 10px rgba(0,0,0,0.2)';
-    
-    markers.current.destination = new mapboxgl.Marker(el)
-      .setLngLat(destination)
-      .addTo(map.current);
-    
-    // Update route if both source and destination exist
-    if (source) {
-      const routeSource = map.current.getSource('route') as mapboxgl.GeoJSONSource;
-      if (routeSource) {
-        routeSource.setData({
-          type: 'Feature',
-          properties: {},
-          geometry: {
-            type: 'LineString',
-            coordinates: [source, destination],
-          },
-        });
-      }
-    }
-    
-    return () => {
-      if (markers.current.destination) {
-        markers.current.destination.remove();
-        delete markers.current.destination;
-      }
-    };
-  }, [destination, source, isMapReady]);
-  
-  // Update current position marker and flight path
+    if (!isMapReady || !map.current) return;
+    updateMarker('destination', destination || undefined, '#F44336');
+  }, [destination, isMapReady, updateMarker]);
+
+  // Update current position marker and drone trace
   useEffect(() => {
-    if (!map.current || !isMapReady || !currentPosition) return;
-
-    const [lng, lat] = currentPosition;
+    if (!isMapReady || !map.current) return;
     
-    // Check if current position is outside Poland
-    const outside = !isPointInPoland(lng, lat);
-    if (outside !== isOutsidePoland) {
-      setIsOutsidePoland(outside);
+    // Update drone marker with different icon when near destination
+    let markerColor = '#2196F3';
+    if (currentPosition && destination) {
+      const distanceToDestination = Math.sqrt(
+        Math.pow(currentPosition[0] - destination[0], 2) + 
+        Math.pow(currentPosition[1] - destination[1], 2)
+      );
       
-      // Notify parent if border crossing state changed
-      if (outside !== prevOutsideRef.current) {
-        onBorderCrossing?.(outside);
-        prevOutsideRef.current = outside;
+      // Change color when within 1 degree of destination
+      if (distanceToDestination < 1) {
+        markerColor = '#FFC107'; // Yellow when approaching destination
       }
     }
     
-    // Remove existing marker if it exists
-    if (markers.current.currentPos) {
-      markers.current.currentPos.remove();
+    updateMarker('currentPos', currentPosition || undefined, markerColor);
+    
+    // Update map center to follow current position
+    if (currentPosition && map.current) {
+      map.current.flyTo({
+        center: currentPosition,
+        essential: true
+      });
     }
+  }, [currentPosition, destination, isMapReady, updateMarker]);
+  
+  // Update route and drone trace when they change
+  useEffect(() => {
+    if (!isMapReady || !map.current) return;
     
-    // Check if current position is at or very close to destination
-    const isAtDestination = destination && currentPosition && 
-      Math.abs(destination[0] - currentPosition[0]) < 0.0001 && 
-      Math.abs(destination[1] - currentPosition[1]) < 0.0001;
-
-    // Create new marker with rotation
-    const el = document.createElement('div');
-    el.className = 'marker current-pos-marker';
-    el.style.width = isAtDestination ? '32px' : '16px';
-    el.style.height = isAtDestination ? '32px' : '16px';
-    
-    if (isAtDestination) {
-      el.className = 'marker blast';
-      el.style.width = '48px';
-      el.style.height = '48px';
-      el.innerHTML = `
-        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <g class="explosion">
-            {/* Main explosion */}
-            <path d="M12 2L15 7H19L15 12L17 17L12 15L7 17L9 12L5 7H9L12 2Z" fill="#FFC107"/>
-            {/* Flames */}
-            <path d="M12 5L10 8H14L12 5Z" fill="#FF5722"/>
-            <path d="M12 12L10 9H14L12 12Z" fill="#FF5722"/>
-            <path d="M12 9L10 12H14L12 9Z" fill="#FF9800"/>
-            <path d="M8 7L6 10H10L8 7Z" fill="#FF5722"/>
-            <path d="M16 7L14 10H18L16 7Z" fill="#FF5722"/>
-            <path d="M8 15L10 12L8 9V15Z" fill="#FF5722"/>
-            <path d="M16 15L14 12L16 9V15Z" fill="#FF5722"/>
-            {/* Sparks */}
-            <circle cx="12" cy="2" r="1" fill="#FFEB3B" class="spark"/>
-            <circle cx="19" cy="7" r="1" fill="#FFEB3B" class="spark"/>
-            <circle cx="17" cy="17" r="1" fill="#FFEB3B" class="spark"/>
-            <circle cx="7" cy="17" r="1" fill="#FFEB3B" class="spark"/>
-            <circle cx="5" cy="7" r="1" fill="#FFEB3B" class="spark"/>
-          </g>
-          <style>
-            .explosion {
-              transform-origin: center;
-              animation: explode 1s ease-in-out infinite;
-            }
-            .marker.blast {
-              z-index: 10;
-              filter: drop-shadow(0 0 8px rgba(255, 87, 34, 0.8));
-            }
-            .marker.blast svg {
-              filter: drop-shadow(0 0 4px rgba(255, 152, 0, 0.8));
-            }
-            @keyframes explode {
-              0% { transform: scale(0.8); opacity: 0.8; }
-              50% { transform: scale(1.1); opacity: 1; }
-              100% { transform: scale(0.8); opacity: 0.8; }
-            }
-            .spark {
-              animation: sparkle 0.5s ease-in-out infinite;
-            }
-            @keyframes sparkle {
-              0%, 100% { opacity: 0; }
-              50% { opacity: 1; }
-            }
-          </style>
-        </svg>
-      `;
-    } else {
-      el.style.backgroundColor = '#4CAF50';
-      el.style.borderRadius = '50%';
-      el.style.border = '2px solid white';
-      el.style.boxShadow = '0 0 10px rgba(0,0,0,0.2)';
-    }
-    
-    markers.current.currentPos = new mapboxgl.Marker({
-      element: el,
-      rotationAlignment: 'map',
-      rotation: 0,
-    })
-      .setLngLat(currentPosition)
-      .addTo(map.current);
-    
-    // Update flight path
-    const flightPathSource = map.current.getSource('flight-path') as mapboxgl.GeoJSONSource;
-    if (flightPathSource) {
-      // Get current flight path coordinates
-      const currentPath = (flightPathSource._data as any)?.geometry?.coordinates || [];
-      
-      // Add new position to flight path
-      flightPathSource.setData({
+    // Update route line
+    const routeSource = map.current.getSource('route') as mapboxgl.GeoJSONSource;
+    if (routeSource && source && destination) {
+      routeSource.setData({
         type: 'Feature',
         properties: {},
         geometry: {
           type: 'LineString',
-          coordinates: [...currentPath, currentPosition],
-        },
+          coordinates: [source, destination]
+        }
       });
     }
     
-    return () => {
-      if (markers.current.currentPos) {
-        markers.current.currentPos.remove();
-        delete markers.current.currentPos;
-      }
-    };
-  }, [currentPosition, isMapReady, isOutsidePoland, onBorderCrossing]);
-
-  // Add remaining route source and layer if they don't exist
-  useEffect(() => {
-    if (!map.current || !isMapReady) return;
-    
-    const addRemainingRoute = () => {
-      if (!map.current) return;
-      
-      if (!map.current.getSource('remaining-route')) {
-        try {
-          map.current.addSource('remaining-route', {
-            type: 'geojson',
-            data: {
-              type: 'Feature',
-              properties: {},
-              geometry: {
-                type: 'LineString',
-                coordinates: [],
-              },
-            },
-          });
-
-          map.current.addLayer({
-            id: 'remaining-route',
-            type: 'line',
-            source: 'remaining-route',
-            layout: {
-              'line-join': 'round',
-              'line-cap': 'round',
-            },
-            paint: {
-              'line-color': '#3F51B5',
-              'line-width': 4,
-              'line-dasharray': [2, 2],
-              'line-opacity': 0.5,
-            },
-          });
-        } catch (error) {
-          console.error('Error adding remaining route:', error);
+    // Update drone trace
+    const traceSource = map.current.getSource('drone-trace') as mapboxgl.GeoJSONSource;
+    if (traceSource) {
+      traceSource.setData({
+        type: 'Feature',
+        properties: {},
+        geometry: {
+          type: 'LineString',
+          coordinates: droneTrace.length > 0 ? droneTrace : []
         }
-      }
-    };
-    
-    if (map.current.isStyleLoaded()) {
-      addRemainingRoute();
-    } else {
-      map.current.once('style.load', addRemainingRoute);
+      });
     }
-    
-    return () => {
-      if (map.current) {
-        map.current.off('style.load', addRemainingRoute);
-      }
-    };
-  }, [isMapReady]);
+  }, [isMapReady, source, destination, droneTrace]);
 
-  // Update route when source or destination changes
+  // Debug: Check if map container is in DOM and has size
   useEffect(() => {
-    if (!map.current || !isMapReady || !source || !destination) return;
-    
-    const updateRoutes = () => {
-      if (!map.current) return;
-      
-      const routeSource = map.current.getSource('route') as mapboxgl.GeoJSONSource | undefined;
-      const remainingRouteSource = map.current.getSource('remaining-route') as mapboxgl.GeoJSONSource | undefined;
-    
-      if (routeSource) {
-        try {
-          // Update the route data
-          routeSource.setData({
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: [source, destination],
-            },
-          });
-        } catch (error) {
-          console.error('Error updating route:', error);
-        }
-      }
-      
-      if (remainingRouteSource) {
-        try {
-          // Clear the remaining route
-          remainingRouteSource.setData({
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'LineString',
-              coordinates: [],
-            },
-          });
-        } catch (error) {
-          console.error('Error clearing remaining route:', error);
-        }
-      }
-    };
-    
-    if (map.current.isStyleLoaded()) {
-      updateRoutes();
-    } else {
-      const onStyleLoad = () => updateRoutes();
-      map.current.once('style.load', onStyleLoad);
-      return () => {
-        if (map.current) {
-          map.current.off('style.load', onStyleLoad);
+    if (mapContainer.current) {
+      const checkContainer = () => {
+        const rect = mapContainer.current?.getBoundingClientRect();
+        console.log('Map container dimensions:', rect);
+        if (rect && (rect.width === 0 || rect.height === 0)) {
+          console.warn('Map container has zero size!');
         }
       };
+
+      // Check immediately and after a delay
+      checkContainer();
+      const timer = setTimeout(checkContainer, 1000);
+      return () => clearTimeout(timer);
     }
-  }, [source, destination]);
+  }, []);
+
+  // Add click handler for map clicks
+  useEffect(() => {
+    const mapInstance = map.current;
+    if (!mapInstance) return;
+
+    const handleClick: MapClickHandler = (e) => {
+      onMapClick([e.lngLat.lng, e.lngLat.lat]);
+    };
+
+    mapInstance.on('click', handleClick);
+    return () => {
+      mapInstance.off('click', handleClick);
+    };
+  }, [onMapClick]);
+
+  // Add border crossing detection
+  useEffect(() => {
+    if (!currentPosition) return;
+
+    const [lng, lat] = currentPosition;
+    const outside = !isPointInPoland(lng, lat);
+    const mapInstance = map.current;
+
+    if (outside !== isOutsidePoland) {
+      setIsOutsidePoland(outside);
+      onBorderCrossing(outside);
+      
+      // Add a visual indicator if outside Poland
+      if (mapInstance) {
+        // Add your border crossing visualization here
+      }
+    }
+  }, [currentPosition, isOutsidePoland, onBorderCrossing]);
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-      {isOutsidePoland && (
-        <div style={{
-          position: 'absolute',
-          top: '10px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          backgroundColor: 'rgba(220, 38, 38, 0.9)',
-          color: 'white',
-          padding: '10px 20px',
-          borderRadius: '4px',
-          zIndex: 1000,
-          display: 'flex',
-          alignItems: 'center',
-          boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06)'
-        }}>
-          <svg 
-            width="20" 
-            height="20" 
-            viewBox="0 0 24 24" 
-            fill="none" 
-            stroke="currentColor" 
-            strokeWidth="2" 
-            strokeLinecap="round" 
-            strokeLinejoin="round"
-            style={{ marginRight: '8px' }}
-          >
-            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-            <line x1="12" y1="9" x2="12" y2="13"></line>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-          </svg>
-          <span>WARNING: Drone has left Polish airspace!</span>
-        </div>
-      )}
-      <div 
-        ref={mapContainer} 
-        style={{
-          width: '100%',
-          height: '100%',
-          minHeight: '400px',
-          position: 'relative',
-          overflow: 'hidden',
-          border: isOutsidePoland ? '3px solid #ef4444' : 'none',
-          boxSizing: 'border-box'
-        }}
-      />
-    </div>
+    <div
+      ref={mapContainer}
+      style={{
+        width: '100%',
+        height: '100%',
+        minHeight: '400px',
+        position: 'relative',
+        overflow: 'hidden'
+      }}
+    />
   );
 };
 

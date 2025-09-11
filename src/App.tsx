@@ -6,7 +6,9 @@ import MapIcon from '@mui/icons-material/Map';
 import FlightTakeoffIcon from '@mui/icons-material/FlightTakeoff';
 import FlightLandIcon from '@mui/icons-material/FlightLand';
 import SpeedIcon from '@mui/icons-material/Speed';
+import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import MapComponent from './components/MapComponent';
+import ErrorBoundary from './components/ErrorBoundary';
 import './App.css';
 
 const DRAWER_WIDTH = 320;
@@ -40,6 +42,7 @@ const App: React.FC = () => {
   const [distance, setDistance] = useState<number>(0);
   const [timeRemaining, setTimeRemaining] = useState<string>('--:--');
   const [isOutsidePoland, setIsOutsidePoland] = useState<boolean>(false);
+  const [droneTrace, setDroneTrace] = useState<[number, number][]>([]);
   
   // Use ref to track click mode without causing re-renders
   const clickModeRef = useRef<'source' | 'destination' | null>(null);
@@ -66,19 +69,38 @@ const App: React.FC = () => {
   }, []);
 
   // Handle map click with ref to avoid dependency on clickMode
+  const [destinationError, setDestinationError] = useState<string | null>(null);
+
   const handleMapClick = useCallback((lngLat: [number, number]) => {
-    const currentClickMode = clickModeRef.current;
-    
-    if (currentClickMode === 'source') {
-      setSource(lngLat);
-      setClickMode(null);
-      document.body.style.cursor = 'default';
-    } else if (currentClickMode === 'destination') {
-      setDestination(lngLat);
+    if (!isSimulating) {
+      const currentClickMode = clickModeRef.current;
+      
+      // Only validate for destination clicks
+      if (currentClickMode === 'destination') {
+        const [lng, lat] = lngLat;
+        const isInPoland = lng >= 14.14 && lng <= 24.15 && lat >= 49.0 && lat <= 54.83;
+        
+        if (!isInPoland) {
+          setDestinationError('Destination must be within Poland borders');
+          setTimeout(() => setDestinationError(null), 3000); // Clear error after 3 seconds
+          setClickMode(null);
+          document.body.style.cursor = 'default';
+          return;
+        }
+        setDestinationError(null);
+      }
+      
+      // Proceed with setting the point if validation passes or it's not a destination
+      if (currentClickMode === 'source') {
+        setSource(lngLat);
+      } else if (currentClickMode === 'destination') {
+        setDestination(lngLat);
+      }
+      
       setClickMode(null);
       document.body.style.cursor = 'default';
     }
-  }, []);
+  }, [isSimulating]);
 
   // Update cursor when click mode changes
   useEffect(() => {
@@ -244,6 +266,22 @@ const App: React.FC = () => {
     };
   }, [isSimulating, source, destination, speed, calculateDistance]);
 
+  // Update drone position during simulation
+  useEffect(() => {
+    if (!isSimulating || !currentPosition) return;
+    
+    // Add current position to drone trace
+    setDroneTrace(prevTrace => {
+      // Only add new point if it's different from the last position
+      if (prevTrace.length === 0 || 
+          prevTrace[prevTrace.length - 1][0] !== currentPosition[0] || 
+          prevTrace[prevTrace.length - 1][1] !== currentPosition[1]) {
+        return [...prevTrace, currentPosition];
+      }
+      return prevTrace;
+    });
+  }, [currentPosition, isSimulating]);
+
   // Start/stop simulation
   const toggleSimulation = useCallback(() => {
     if (!source || !destination) return;
@@ -253,6 +291,7 @@ const App: React.FC = () => {
     } else {
       setCurrentPosition(source);
       setProgress(0);
+      setDroneTrace([source]); // Initialize drone trace with starting position
       setIsSimulating(true);
     }
   }, [isSimulating, source, destination]);
@@ -264,6 +303,7 @@ const App: React.FC = () => {
     setSource(null);
     setDestination(null);
     setProgress(0);
+    setDroneTrace([]);
     setTimeRemaining('--:--');
     setClickMode(null);
   }, []);
@@ -403,26 +443,47 @@ const App: React.FC = () => {
                 </Box>
               </Box>
               
-              <Box sx={{ display: 'flex', gap: 1, mt: 2 }}>
-                <Button
-                  variant="contained"
-                  color="primary"
-                  fullWidth
-                  onClick={toggleSimulation}
-                  disabled={!source || !destination || (isSimulating && !currentPosition)}
-                  startIcon={isSimulating ? <SpeedIcon /> : <FlightTakeoffIcon />}
-                >
-                  {isSimulating ? 'Stop' : 'Start'}
-                </Button>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mt: 2 }}>
+                <Box sx={{ display: 'flex', gap: 1 }}>
+                  <Button
+                    variant="contained"
+                    color="primary"
+                    fullWidth
+                    onClick={toggleSimulation}
+                    disabled={!source || !destination || (isSimulating && !currentPosition)}
+                    startIcon={isSimulating ? <SpeedIcon /> : <FlightTakeoffIcon />}
+                  >
+                    {isSimulating ? 'Stop' : 'Start'}
+                  </Button>
+                  
+                  <Button
+                    variant="outlined"
+                    color="secondary"
+                    onClick={resetSimulation}
+                    disabled={!source && !destination && !currentPosition}
+                  >
+                    Reset
+                  </Button>
+                </Box>
                 
-                <Button
-                  variant="outlined"
-                  color="secondary"
-                  onClick={resetSimulation}
-                  disabled={!source && !destination && !currentPosition}
-                >
-                  Reset
-                </Button>
+                {destinationError && (
+                  <Box 
+                    sx={{ 
+                      mt: 1, 
+                      p: 1, 
+                      bgcolor: 'error.light', 
+                      color: 'error.contrastText',
+                      borderRadius: 1,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 1,
+                      fontSize: '0.85rem'
+                    }}
+                  >
+                    <ErrorOutlineIcon fontSize="small" />
+                    <span>{destinationError}</span>
+                  </Box>
+                )}
               </Box>
             </Paper>
 
@@ -430,56 +491,92 @@ const App: React.FC = () => {
               <Typography variant="subtitle2" color="textSecondary" gutterBottom>
                 Drone Speed
               </Typography>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-                <SpeedIcon color="action" />
-                <Box sx={{ flexGrow: 1 }}>
-                  <input
-                    type="range"
-                    min="100"
-                    max="10000"
-                    step="100"
-                    value={speed}
-                    onChange={(e) => setSpeed(Number(e.target.value))}
-                    disabled={isSimulating}
-                    style={{ width: '100%' }}
-                  />
-                </Box>
-                <Typography variant="body2" sx={{ minWidth: 50, textAlign: 'right' }}>
-                  {speed} km/h
-                </Typography>
-              </Box>
-              
-              {/* Border Crossing Alert */}
-              {isOutsidePoland && (
-                <Box sx={{ 
-                  mt: 2, 
-                  p: 1.5, 
-                  bgcolor: 'error.light', 
-                  color: 'error.contrastText',
-                  borderRadius: 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 1
-                }}>
-                  <svg 
-                    width="20" 
-                    height="20" 
-                    viewBox="0 0 24 24" 
-                    fill="none" 
-                    stroke="currentColor" 
-                    strokeWidth="2" 
-                    strokeLinecap="round" 
-                    strokeLinejoin="round"
-                  >
-                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                    <line x1="12" y1="9" x2="12" y2="13"></line>
-                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
-                  </svg>
-                  <Typography variant="body2" sx={{ fontWeight: 'medium' }}>
-                    Drone has left Polish airspace!
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <SpeedIcon color="action" />
+                  <Box sx={{ flexGrow: 1 }}>
+                    <input
+                      type="range"
+                      min="100"
+                      max="10000"
+                      step="100"
+                      value={speed}
+                      onChange={(e) => setSpeed(Number(e.target.value))}
+                      disabled={isSimulating}
+                      style={{ width: '100%' }}
+                    />
+                  </Box>
+                  <Typography variant="body2" sx={{ minWidth: 50, textAlign: 'right' }}>
+                    {speed} km/h
                   </Typography>
                 </Box>
-              )}
+                
+                {/* Airspace Status */}
+                {currentPosition && (
+                  <Box sx={{ 
+                    display: 'flex', 
+                    justifyContent: 'space-between', 
+                    alignItems: 'center',
+                    fontSize: '0.75rem',
+                    color: 'text.secondary',
+                    mt: 1,
+                    px: 1
+                  }}>
+                    <span>Airspace Status:</span>
+                    <Box sx={{ 
+                      display: 'inline-flex', 
+                      alignItems: 'center',
+                      px: 1,
+                      py: 0.5,
+                      borderRadius: 1,
+                      bgcolor: isOutsidePoland ? 'error.light' : 'success.light',
+                      color: isOutsidePoland ? 'error.contrastText' : 'success.contrastText',
+                      fontWeight: 'medium',
+                      fontSize: '0.7rem',
+                      lineHeight: 1
+                    }}>
+                      {isOutsidePoland ? 'Outside Poland' : 'Inside Poland'}
+                      <Box component="span" sx={{ ml: 0.5, fontSize: '0.6rem', opacity: 0.8 }}>
+                        ({currentPosition[1].toFixed(4)}, {currentPosition[0].toFixed(4)})
+                      </Box>
+                    </Box>
+                  </Box>
+                )}
+                
+                {/* Border Crossing Alert */}
+                {isOutsidePoland && (
+                  <Box 
+                    sx={{ 
+                      p: 1.5, 
+                      bgcolor: 'error.dark',
+                      color: 'white',
+                      borderRadius: 1,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 1,
+                      animation: 'pulse 1.5s infinite',
+                      '@keyframes pulse': {
+                        '0%': { boxShadow: '0 0 0 0 rgba(211, 47, 47, 0.7)' },
+                        '70%': { boxShadow: '0 0 0 10px rgba(211, 47, 47, 0)' },
+                        '100%': { boxShadow: '0 0 0 0 rgba(211, 47, 47, 0)' },
+                      }
+                    }}
+                  >
+                    <svg 
+                      width="20" 
+                      height="20" 
+                      viewBox="0 0 24 24" 
+                      fill="currentColor"
+                      style={{ flexShrink: 0 }}
+                    >
+                      <path d="M12 2L1 21h22L12 2zm0 4l7.5 13h-15L12 6zm-1 4v4h2v-4h-2zm0 6v2h2v-2h-2z"/>
+                    </svg>
+                    <Typography variant="body2" sx={{ fontWeight: 'bold', fontSize: '0.875rem' }}>
+                      RED ALERT: Drone approaching Polish airspace !!!
+                    </Typography>
+                  </Box>
+                )}
+              </Box>
             </Paper>
           </Box>
         </Drawer>
@@ -488,13 +585,16 @@ const App: React.FC = () => {
         <Box component="main" sx={{ flexGrow: 1, p: 0, overflow: 'hidden' }}>
           <Toolbar /> {/* This pushes the content below the app bar */}
           <Box sx={{ height: 'calc(100vh - 64px)', position: 'relative' }}>
-            <MapComponent 
-              onMapClick={handleMapClick} 
-              source={source}
-              destination={destination}
-              currentPosition={currentPosition}
-              onBorderCrossing={(isOutside) => setIsOutsidePoland(isOutside)}
-            />
+            <ErrorBoundary>
+              <MapComponent 
+                onMapClick={handleMapClick} 
+                source={source}
+                destination={destination}
+                currentPosition={currentPosition}
+                onBorderCrossing={(isOutside) => setIsOutsidePoland(isOutside)}
+                droneTrace={droneTrace}
+              />
+            </ErrorBoundary>
             {clickMode && (
               <Box 
                 sx={{

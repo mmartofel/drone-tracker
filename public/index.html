@@ -24,7 +24,21 @@
       work correctly both with client-side routing and a non-root public URL.
       Learn how to configure a non-root public URL by running `npm run build`.
     -->
-    <title>React App</title>
+    <title>Drone Tracker</title>
+    <!-- Mapbox GL JS -->
+    <link href="https://api.mapbox.com/mapbox-gl-js/v3.0.0/mapbox-gl.css" rel="stylesheet">
+    <script src="https://api.mapbox.com/mapbox-gl-js/v3.0.0/mapbox-gl.js"></script>
+    <script>
+      // Verify Mapbox GL JS is loaded
+      document.addEventListener('DOMContentLoaded', function() {
+        console.log('Mapbox GL JS version:', mapboxgl.version);
+        if (!mapboxgl.supported()) {
+          console.error('Mapbox GL JS is not supported in this browser');
+        } else {
+          console.log('Mapbox GL JS is supported in this browser');
+        }
+      });
+    </script>
   </head>
   <body>
     <noscript>You need to enable JavaScript to run this app.</noscript>
