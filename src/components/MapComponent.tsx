@@ -28,13 +28,35 @@ if (!MAPBOX_ACCESS_TOKEN) {
   console.log('Mapbox access token set successfully');
 }
 
-// Define a polygon that roughly follows Poland's borders
+// Very rough polygon of Poland's borders, geofencing area
 const POLAND_POLYGON = [
-  [14.14, 54.83],  // North-east
-  [24.15, 54.83],  // North-west
-  [24.15, 49.0],   // South-west
-  [14.14, 49.0],   // South-east
-  [14.14, 54.83]   // Close the polygon
+  [14.218131, 54.254951], // NW corner (Baltic coast, German border)
+  [18.340751, 55.225258],
+  [19.367973, 54.681131], // Baltic mid-coast
+  [21.518546, 54.525221], 
+  [23.265373, 54.517250], 
+  [23.652641, 54.144092], 
+  [24.05, 53.00], // E central
+  [24.089347, 52.645724], 
+  [23.487846, 52.319555], 
+  [23.869621, 52.034916], 
+  [24.05, 51.40], // SE near Ukraine
+  [24.413444, 50.850342], 
+  [23.877860, 50.033498], 
+  [23.353263, 49.550334], 
+  [23.066245, 48.893790], 
+  [21.550132, 49.111810], 
+  [20.384208, 49.272458], 
+  [19.926902, 49.047044], 
+  [18.851615, 49.305600], 
+  [18.20, 49.80], // SW Carpathians
+  [17.075950, 50.159475], 
+  [16.394798, 49.940786], 
+  [15.488426, 50.597355], 
+  [14.636985, 50.809574], 
+  [14.192039, 52.442780], 
+  [13.867942, 52.875921], 
+  [14.218131, 54.254951], // NW corner (Baltic coast, German border)
 ];
 
 // Ray casting algorithm to check if a point is inside a polygon
@@ -126,6 +148,36 @@ const MapComponent: React.FC<MapComponentProps> = ({
   // Add sources and layers to the map
   const addMapSourcesAndLayers = useCallback((mapInstance: mapboxgl.Map) => {
     if (!mapInstance) return;
+    
+    // Add Poland border polygon
+    if (!mapInstance.getSource('poland-border')) {
+      mapInstance.addSource('poland-border', {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          properties: {},
+          geometry: {
+            type: 'Polygon',
+            coordinates: [POLAND_POLYGON]
+          }
+        }
+      });
+      
+      mapInstance.addLayer({
+        id: 'poland-border',
+        type: 'line',
+        source: 'poland-border',
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round'
+        },
+        paint: {
+          'line-color': '#000000',
+          'line-width': 3,
+          'line-opacity': 0.8
+        }
+      });
+    }
     
     // Add route source and layer
     if (!mapInstance.getSource('route')) {

@@ -572,7 +572,7 @@ const App: React.FC = () => {
                       <path d="M12 2L1 21h22L12 2zm0 4l7.5 13h-15L12 6zm-1 4v4h2v-4h-2zm0 6v2h2v-2h-2z"/>
                     </svg>
                     <Typography variant="body2" sx={{ fontWeight: 'bold', fontSize: '0.875rem' }}>
-                      RED ALERT: Drone approaching Polish airspace !!!
+                      Drone approaching Polish airspace!
                     </Typography>
                   </Box>
                 )}
